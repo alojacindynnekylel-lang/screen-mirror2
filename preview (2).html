@@ -1,0 +1,310 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Screen Mirror Pro</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#07111f;color:white;font-family:Arial,sans-serif;text-align:center}
+header{padding:22px;background:#101f35}
+h1{color:#42d9ff;margin:0}
+main{max-width:850px;margin:auto;padding:20px}
+.panel{background:#12243b;border:1px solid #244666;border-radius:18px;padding:22px;margin:18px 0}
+button{background:#08aeea;color:#001522;border:0;padding:14px 20px;border-radius:10px;font-size:16px;font-weight:bold;margin:7px;cursor:pointer}
+button.secondary{background:#263e59;color:white}
+button:disabled{opacity:.5}
+video{width:100%;background:#000;border-radius:12px;max-height:65vh}
+.qr{display:flex;justify-content:center;margin:18px}
+.qr canvas,.qr img{background:white;padding:10px;max-width:100%;height:auto}
+#scanner{display:none;width:100%;border-radius:12px}
+#meloloButton{display:none;background:#e84e9b;color:white}
+#status,#viewerStatus{color:#65e6ff;margin:12px}
+.small{color:#a8bed3;font-size:13px;line-height:1.5}
+</style>
+</head>
+<body>
+
+<header>
+<h1>SCREEN MIRROR PRO</h1>
+<p>QR Code Screen Sharing</p>
+</header>
+
+<main>
+
+<div class="panel">
+<h2>Share Your Screen</h2>
+<p class="small">Start screen sharing and generate a QR code for another device.</p>
+<button onclick="startSharing()">Share Your Screen</button>
+<button class="secondary" onclick="stopSharing()">Stop Sharing</button>
+<div id="qr" class="qr"></div>
+<p id="status">Ready to connect</p>
+</div>
+
+<div class="panel">
+<h2>Generate Viewer QR Code</h2>
+<p class="small">Generate a QR code that another device can scan to open your Live Screen Viewer.</p>
+<button onclick="generateViewerQR()">Generate Viewer QR Code</button>
+<div id="viewerQR" class="qr"></div>
+<button class="secondary" onclick="copyViewerLink()">Copy Viewer Link</button>
+<p id="viewerStatus">No viewer QR generated yet.</p>
+</div>
+
+<div class="panel">
+<h2>Enter Live Screen</h2>
+<p class="small">Scan the QR code from the sharing device or viewer invitation.</p>
+<button onclick="startScanner()">Scan QR Code</button>
+<button class="secondary" onclick="stopScanner()">Close Scanner</button>
+<video id="scanner" playsinline></video>
+<canvas id="scanCanvas" hidden></canvas>
+</div>
+
+<div class="panel" id="liveViewer">
+<h2>Live Screen Viewer</h2>
+<video id="liveVideo" autoplay playsinline controls></video>
+<button onclick="openFullscreen()">Full Screen</button>
+</div>
+
+<div class="panel" id="mobilePanel">
+<h2>Mobile App</h2>
+<p class="small">Open Melolo first, then return here to share your screen.</p>
+<button id="meloloButton" onclick="pickMelolo()">Pick Melolo</button>
+</div>
+
+</main>
+
+<script>
+const isMobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const meloloButton=document.getElementById("meloloButton");
+
+if(isMobile){
+ meloloButton.style.display="inline-block";
+}else{
+ document.getElementById("mobilePanel").style.display="none";
+}
+
+let localStream=null;
+let scannerStream=null;
+let scanActive=false;
+let scanAnimation=null;
+let peer=null;
+let viewerLink="";
+
+function setStatus(message){
+ document.getElementById("status").textContent=message;
+}
+
+function makeRoomId(){
+ if(crypto.randomUUID) return crypto.randomUUID();
+ return "room-"+Date.now()+"-"+Math.random().toString(36).slice(2);
+}
+
+// SHARE SCREEN
+async function startSharing(){
+ try{
+  if(!navigator.mediaDevices?.getDisplayMedia){
+   alert("Screen sharing is not supported by this browser.");
+   return;
+  }
+
+  localStream=await navigator.mediaDevices.getDisplayMedia({
+   video:true,audio:true
+  });
+
+  const room=makeRoomId();
+
+  const invite=JSON.stringify({
+   app:"ScreenMirrorPro",
+   type:"share",
+   room:room
+  });
+
+  document.getElementById("qr").innerHTML="";
+  new QRCode(document.getElementById("qr"),{
+   text:invite,width:220,height:220
+  });
+
+  setStatus("Screen sharing started. Share QR code: "+room);
+
+  localStream.getVideoTracks()[0].addEventListener("ended",stopSharing);
+
+ }catch(error){
+  setStatus("Screen sharing cancelled or unavailable.");
+  console.error(error);
+ }
+}
+
+function stopSharing(){
+ if(localStream){
+  localStream.getTracks().forEach(track=>track.stop());
+  localStream=null;
+ }
+ if(peer){
+  peer.close();
+  peer=null;
+ }
+ document.getElementById("qr").innerHTML="";
+ setStatus("Screen sharing stopped.");
+}
+
+// GENERATE VIEWER QR
+function generateViewerQR(){
+ const room=makeRoomId();
+
+ const url=new URL(window.location.href);
+ url.search="";
+ url.hash="";
+ url.searchParams.set("viewer",room);
+
+ viewerLink=url.toString();
+
+ const qr=document.getElementById("viewerQR");
+ qr.innerHTML="";
+
+ new QRCode(qr,{
+  text:viewerLink,
+  width:230,
+  height:230
+ });
+
+ document.getElementById("viewerStatus").textContent=
+  "Viewer QR generated. Session: "+room;
+}
+
+async function copyViewerLink(){
+ if(!viewerLink){
+  alert("Generate the viewer QR code first.");
+  return;
+ }
+
+ try{
+  await navigator.clipboard.writeText(viewerLink);
+  alert("Viewer link copied!");
+ }catch(error){
+  alert("Clipboard unavailable. Please copy the link from your browser address bar.");
+ }
+}
+
+// SCAN QR
+async function startScanner(){
+ try{
+  if(!navigator.mediaDevices?.getUserMedia){
+   throw new Error("Camera requires HTTPS or localhost.");
+  }
+
+  scannerStream=await navigator.mediaDevices.getUserMedia({
+   audio:false,
+   video:{facingMode:{ideal:"environment"}}
+  });
+
+  const video=document.getElementById("scanner");
+  video.srcObject=scannerStream;
+  video.style.display="block";
+  await video.play();
+
+  scanActive=true;
+  setStatus("Camera ready. Point it at a Screen Mirror QR code.");
+  scanFrame();
+
+ }catch(error){
+  alert("Camera error: "+error.message);
+ }
+}
+
+function scanFrame(){
+ if(!scanActive)return;
+
+ const video=document.getElementById("scanner");
+ const canvas=document.getElementById("scanCanvas");
+ const ctx=canvas.getContext("2d");
+
+ if(video.readyState>=2){
+  canvas.width=video.videoWidth;
+  canvas.height=video.videoHeight;
+
+  ctx.drawImage(video,0,0,canvas.width,canvas.height);
+
+  const image=ctx.getImageData(0,0,canvas.width,canvas.height);
+  const result=jsQR(image.data,image.width,image.height);
+
+  if(result){
+   const value=result.data;
+
+   try{
+    const data=JSON.parse(value);
+
+    if(data.app==="ScreenMirrorPro" && data.room){
+     stopScanner();
+     setStatus("Sharing session scanned: "+data.room);
+     alert("Sharing QR detected. A WebRTC signaling service is required to connect the live video.");
+     return;
+    }
+   }catch(error){}
+
+   try{
+    const scannedURL=new URL(value);
+    const room=scannedURL.searchParams.get("viewer");
+
+    if(room){
+     stopScanner();
+     setStatus("Viewer invitation scanned: "+room);
+     window.location.href=scannedURL.href;
+     return;
+    }
+   }catch(error){}
+  }
+ }
+
+ scanAnimation=requestAnimationFrame(scanFrame);
+}
+
+function stopScanner(){
+ scanActive=false;
+
+ if(scanAnimation){
+  cancelAnimationFrame(scanAnimation);
+  scanAnimation=null;
+ }
+
+ if(scannerStream){
+  scannerStream.getTracks().forEach(track=>track.stop());
+  scannerStream=null;
+ }
+
+ const video=document.getElementById("scanner");
+ video.pause();
+ video.srcObject=null;
+ video.style.display="none";
+}
+
+// OPEN FULLSCREEN
+function openFullscreen(){
+ const video=document.getElementById("liveVideo");
+
+ if(video.requestFullscreen){
+  video.requestFullscreen();
+ }else if(video.webkitEnterFullscreen){
+  video.webkitEnterFullscreen();
+ }
+}
+
+// MOBILE MELOLO BUTTON
+function pickMelolo(){
+ alert("Open Melolo first. Then return to Screen Mirror Pro and use your device's screen-sharing permission prompt.");
+}
+
+// AUTO-READ VIEWER LINK
+const params=new URLSearchParams(window.location.search);
+const viewerID=params.get("viewer");
+
+if(viewerID){
+ document.getElementById("viewerStatus").textContent=
+  "Viewer session opened: "+viewerID;
+ document.getElementById("liveViewer").scrollIntoView();
+}
+</script>
+</body>
+</html>
